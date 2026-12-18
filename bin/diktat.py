@@ -117,6 +117,7 @@ def to_clipboard(text):
 
 def paste(text, window):
     """Text ins Clipboard legen und in das vorher aktive Fenster einfügen."""
+    text += " "  # damit das nächste Diktat direkt anschließen kann
     to_clipboard(text)
     cls = window_class(window) if window else ""
     if cls and not cls.startswith("nemo-desktop"):
