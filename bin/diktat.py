@@ -1,0 +1,310 @@
+#!/usr/bin/python3
+"""Diktieren per Kürzel: aufnehmen, von Gemini transkribieren lassen, einfügen.
+
+Leertaste = Pause/weiter, Enter = deutscher Text, E = englische Übersetzung,
+K = Frage an Claude Code, Esc = abbrechen.
+Prompts und Modell: ~/.config/diktat/   API-Key: Schlüsselbund, Dienst "gemini-api"
+Kein Hintergrunddienst; das Programm endet nach jedem Diktat.
+"""
+import base64
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+HOME = os.path.expanduser("~")
+CONF = os.path.join(HOME, ".config/diktat")
+API = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
+RATE = 16000
+BYTES_PER_SEC = RATE * 2
+TERMINALS = ("gnome-terminal", "xterm", "kitty", "alacritty", "tilix", "terminator")
+TASTEN = "Leertaste: Pause    Enter: Deutsch    E: Englisch    K: Claude fragen    Esc: Abbrechen"
+
+
+class DiktatFehler(Exception):
+    """Fehler mit einer Meldung, die so im Fenster angezeigt wird."""
+
+
+def xdotool(*args):
+    r = subprocess.run(["xdotool", *args], capture_output=True, text=True, timeout=5)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def window_class(window):
+    r = subprocess.run(["xprop", "-id", window, "WM_CLASS"], capture_output=True, text=True, timeout=5)
+    return r.stdout.partition("= ")[2].replace('"', "").strip().lower()
+
+
+def notify(text):
+    subprocess.run(["notify-send", "-i", "audio-input-microphone", "Diktat", text])
+
+
+def api_key():
+    r = subprocess.run(
+        [os.path.join(HOME, ".local/bin/keyring-secret"), "lookup", "gemini-api"],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0 or not r.stdout.strip():
+        raise DiktatFehler("Kein Gemini-API-Key im Schlüsselbund.")
+    return r.stdout.strip()
+
+
+def compress(pcm):
+    r = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1",
+         "-i", "pipe:0", "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"],
+        input=pcm, capture_output=True,
+    )
+    if r.returncode != 0:
+        raise DiktatFehler("Aufnahme konnte nicht umgewandelt werden (ffmpeg).")
+    return r.stdout
+
+
+def transcribe(pcm, prompt_name):
+    """Schickt die Aufnahme mit dem Prompt an Gemini und gibt den Text zurück."""
+    try:
+        with open(os.path.join(CONF, "config.json"), encoding="utf-8") as f:
+            model = json.load(f)["modell"]
+        with open(os.path.join(CONF, prompt_name + ".txt"), encoding="utf-8") as f:
+            prompt = f.read()
+    except (OSError, ValueError, KeyError) as e:
+        raise DiktatFehler(f"Konfiguration in ~/.config/diktat fehlerhaft: {e}")
+    audio = base64.b64encode(compress(pcm)).decode()
+    body = {
+        "systemInstruction": {"parts": [{"text": prompt}]},
+        "contents": [{"role": "user", "parts": [
+            {"inlineData": {"mimeType": "audio/ogg", "data": audio}}]}],
+    }
+    req = urllib.request.Request(
+        API.format(model), data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key()},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.load(e)["error"]["message"]
+        except Exception:
+            detail = e.reason
+        if e.code == 429:
+            raise DiktatFehler("Kostenloses Limit erreicht. Später nochmal versuchen.")
+        raise DiktatFehler(f"Gemini meldet Fehler {e.code}: {str(detail)[:200]}")
+    except (OSError, ValueError) as e:
+        raise DiktatFehler(f"Gemini nicht erreichbar: {getattr(e, 'reason', e)}")
+    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+    if not text or text == "KEIN_TEXT":
+        raise DiktatFehler("Keine Sprache erkannt.")
+    return text
+
+
+def to_clipboard(text):
+    subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode(),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+
+
+def paste(text, window):
+    """Text ins Clipboard legen und in das vorher aktive Fenster einfügen."""
+    to_clipboard(text)
+    cls = window_class(window) if window else ""
+    if cls and not cls.startswith("nemo-desktop"):
+        xdotool("windowactivate", "--sync", window)
+        if xdotool("getactivewindow") == window:
+            time.sleep(0.15)
+            keys = "ctrl+shift+v" if cls.startswith(TERMINALS) else "ctrl+v"
+            xdotool("key", "--clearmodifiers", keys)
+            return
+    notify("Text liegt im Clipboard.")
+
+
+def ask_claude(text):
+    to_clipboard(text)
+    subprocess.Popen(
+        ["gnome-terminal", "--title=Claude Code", "--working-directory=" + HOME, "--",
+         "bash", "-lc", '"$HOME/.local/bin/claude" -- "$1"; exec bash', "claude", text],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+class Recorder:
+    """Nimmt mit parecord auf; nach einer Pause wird einfach angehängt."""
+
+    def __init__(self):
+        self.pcm = bytearray()
+        self.proc = None
+        self.reader = None
+
+    def start(self):
+        self.proc = subprocess.Popen(
+            ["parecord", "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1",
+             "--latency-msec=50", "--client-name=Diktat"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        self.reader = threading.Thread(target=self._read, args=(self.proc,), daemon=True)
+        self.reader.start()
+
+    def _read(self, proc):
+        while chunk := proc.stdout.read1(4096):
+            self.pcm += chunk
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            self.reader.join(timeout=2)
+            self.proc.wait()
+            self.proc = None
+            if len(self.pcm) % 2:  # nur ganze 16-Bit-Werte behalten
+                self.pcm.pop()
+
+    @property
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    @property
+    def seconds(self):
+        return len(self.pcm) / BYTES_PER_SEC
+
+
+class Window(Gtk.Window):
+    def __init__(self, target):
+        super().__init__(title="Diktat")
+        self.target = target
+        self.rec = Recorder()
+        self.busy = False
+        self.closed = False
+        self.error = ""
+        self.result = None  # (Funktion, Argumente), läuft nach dem Schließen
+
+        self.set_keep_above(True)
+        self.set_resizable(False)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_skip_taskbar_hint(True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=20)
+        self.status = Gtk.Label()
+        self.message = Gtk.Label(wrap=True, max_width_chars=60)
+        self.message.set_no_show_all(True)
+        box.add(self.status)
+        box.add(self.message)
+        box.add(Gtk.Label(label=TASTEN))
+        self.add(box)
+        self.connect("key-press-event", self.on_key)
+        self.connect("destroy", self.on_destroy)
+        self.connect("map-event", self.on_map)
+
+        self.rec.start()
+        self.update()
+        GLib.timeout_add(200, self.update)
+
+    def on_map(self, *_):
+        # Cinnamon gibt neuen Fenstern aus Kürzeln nicht immer den Fokus
+        subprocess.Popen(["xdotool", "windowactivate", str(self.get_window().get_xid())],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return False
+
+    def update(self):
+        if self.closed:
+            return False
+        s = int(self.rec.seconds)
+        if self.busy:
+            state = "⏳ Wird transkribiert …"
+        elif self.rec.running:
+            state = f"<span foreground='#e01b24'>●</span> Aufnahme  {s // 60}:{s % 60:02d}"
+        elif self.rec.proc:
+            self.rec.stop()
+            self.error = "Das Mikrofon liefert nichts (parecord wurde beendet)."
+            state = "Aufnahme gestoppt"
+        else:
+            state = f"❚❚ Pause  {s // 60}:{s % 60:02d}"
+        self.status.set_markup(f"<span size='x-large'>{state}</span>")
+        self.message.set_text(self.error)
+        self.message.set_visible(bool(self.error))
+        return True
+
+    def on_key(self, _w, event):
+        key = Gdk.keyval_name(event.keyval)
+        if key == "Escape":
+            self.destroy()
+        elif self.busy or event.state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.MOD4_MASK):
+            pass
+        elif key == "space":
+            self.error = ""
+            if self.rec.proc:
+                self.rec.stop()
+            else:
+                self.rec.start()
+        elif key in ("Return", "KP_Enter"):
+            self.send("deutsch", paste)
+        elif key in ("e", "E"):
+            self.send("englisch", paste)
+        elif key in ("k", "K"):
+            self.send("deutsch", ask_claude)
+        self.update()
+        return True
+
+    def send(self, prompt_name, action):
+        self.rec.stop()
+        if self.rec.seconds < 0.5:
+            self.error = "Aufnahme zu kurz. Leertaste drücken und weitersprechen."
+            return
+        self.error = ""
+        self.busy = True
+        pcm = bytes(self.rec.pcm)
+
+        def work():
+            try:
+                text, err = transcribe(pcm, prompt_name), ""
+            except DiktatFehler as e:
+                text, err = "", str(e)
+            except Exception as e:
+                text, err = "", f"Unerwarteter Fehler: {e}"
+            GLib.idle_add(self.done, text, err, action)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def done(self, text, err, action):
+        if self.closed:
+            return False
+        self.busy = False
+        if err:
+            self.error = err + "\nDie Aufnahme ist noch da: Enter, E oder K versucht es nochmal."
+            self.update()
+        else:
+            self.result = (action, (text, self.target) if action is paste else (text,))
+            self.destroy()
+        return False
+
+    def on_destroy(self, *_):
+        self.closed = True
+        self.rec.stop()
+        Gtk.main_quit()
+
+
+def main():
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "diktat.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(0)  # läuft schon
+    win = Window(xdotool("getactivewindow"))
+    win.show_all()
+    Gtk.main()
+    if win.result:
+        Gdk.Display.get_default().sync()  # Fenster ist wirklich zu
+        func, args = win.result
+        func(*args)
+
+
+if __name__ == "__main__":
+    main()
