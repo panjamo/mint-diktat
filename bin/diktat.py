@@ -2,7 +2,7 @@
 """Diktieren per Kürzel: aufnehmen, von Gemini transkribieren lassen, einfügen.
 
 Leertaste = Pause/weiter, Enter = deutscher Text, E = englische Übersetzung,
-K = Frage an Claude Code, A/G = Claude/Gemini schreibt, Antwort wird eingefügt,
+T = Frage an Claude Code im Terminal, C/G = Claude/Gemini schreibt, Antwort wird eingefügt,
 Esc = abbrechen.
 Prompts und Modell: ~/.config/diktat/   API-Key: Schlüsselbund, Dienst "gemini-api"
 Kein Hintergrunddienst; das Programm endet nach jedem Diktat.
@@ -22,7 +22,8 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 HOME = os.path.expanduser("~")
 CONF = os.path.join(HOME, ".config/diktat")
@@ -30,13 +31,17 @@ API = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateConten
 RATE = 16000
 BYTES_PER_SEC = RATE * 2
 TERMINALS = ("gnome-terminal", "xterm", "kitty", "alacritty", "tilix", "terminator")
-TASTEN = """Leertaste	Pause / weiter
-Enter	Deutsch einfügen
-E	Englisch einfügen
-K	Claude im Terminal fragen
-A	Antwort von Claude einfügen
-G	Antwort von Gemini einfügen
-Esc	Abbrechen"""
+# Symbol: Datei in ~/.config/diktat/icons oder Name aus dem Icon-Thema
+TASTEN = (
+    ("media-playback-pause", "Leertaste", "Pause / weiter"),
+    ("deutsch.svg", "Enter", "Deutsch einfügen"),
+    ("englisch.svg", "E", "Englisch einfügen"),
+    ("utilities-terminal", "T", "Claude im Terminal fragen"),
+    ("claude.svg", "C", "Antwort von Claude einfügen"),
+    ("gemini.svg", "G", "Antwort von Gemini einfügen"),
+    ("process-stop", "Esc", "Abbrechen"),
+)
+ICON_SIZE = 20
 
 
 class DiktatFehler(Exception):
@@ -249,12 +254,13 @@ class Window(Gtk.Window):
         self.message.set_no_show_all(True)
         box.add(self.status)
         box.add(self.message)
-        grid = Gtk.Grid(column_spacing=16, row_spacing=2, halign=Gtk.Align.CENTER)
-        for row, line in enumerate(TASTEN.splitlines()):
-            for col, cell in enumerate(line.split("\t")):
-                label = Gtk.Label(xalign=0)
-                label.set_markup(f"<b>{cell}</b>" if col == 0 else cell)
-                grid.attach(label, col, row, 1, 1)
+        grid = Gtk.Grid(column_spacing=12, row_spacing=6, halign=Gtk.Align.CENTER)
+        for row, (icon, key, text) in enumerate(TASTEN):
+            grid.attach(self.icon(icon), 0, row, 1, 1)
+            label = Gtk.Label(xalign=0)
+            label.set_markup(f"<b>{key}</b>")
+            grid.attach(label, 1, row, 1, 1)
+            grid.attach(Gtk.Label(label=text, xalign=0), 2, row, 1, 1)
         box.add(grid)
         self.add(box)
         self.connect("key-press-event", self.on_key)
@@ -264,6 +270,18 @@ class Window(Gtk.Window):
         self.rec.start()
         self.update()
         GLib.timeout_add(200, self.update)
+
+    @staticmethod
+    def icon(name):
+        """Kleines Symbol; fehlt die Datei, bleibt der Platz einfach leer."""
+        if not name.endswith(".svg"):
+            return Gtk.Image.new_from_icon_name(name, Gtk.IconSize.LARGE_TOOLBAR)
+        try:
+            pix = GdkPixbuf.Pixbuf.new_from_file_at_size(
+                os.path.join(CONF, "icons", name), ICON_SIZE, ICON_SIZE)
+            return Gtk.Image.new_from_pixbuf(pix)
+        except GLib.Error:
+            return Gtk.Image()
 
     def on_map(self, *_):
         # Cinnamon gibt neuen Fenstern aus Kürzeln nicht immer den Fokus
@@ -306,9 +324,9 @@ class Window(Gtk.Window):
             self.send("deutsch", paste)
         elif key in ("e", "E"):
             self.send("englisch", paste)
-        elif key in ("k", "K"):
+        elif key in ("t", "T"):
             self.send("deutsch", ask_claude)
-        elif key in ("a", "A"):
+        elif key in ("c", "C"):
             self.send("deutsch", paste, answer=claude_answer)
         elif key in ("g", "G"):
             self.send("deutsch", paste, answer=gemini_answer)
@@ -350,7 +368,7 @@ class Window(Gtk.Window):
             return False
         self.busy = False
         if err:
-            self.error = err + "\nDie Aufnahme ist noch da: Enter, E, K, A oder G versucht es nochmal."
+            self.error = err + "\nDie Aufnahme ist noch da: Enter, E, T, C oder G versucht es nochmal."
             self.update()
         else:
             self.result = (action, (text, self.target) if action is paste else (text,))
