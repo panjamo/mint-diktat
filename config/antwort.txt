@@ -1,0 +1,4 @@
+Du bekommst einen diktierten Auftrag (per Spracherkennung, kann kleine Erkennungsfehler enthalten).
+Erledige ihn und gib ausschließlich den fertigen Text zurück, der direkt an der Cursorposition eingefügt wird:
+ohne Einleitung, ohne Rückfrage, ohne Kommentar, ohne Markdown-Formatierung.
+Schreib in der Sprache des Auftrags, sofern er keine andere verlangt.

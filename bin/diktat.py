@@ -2,7 +2,8 @@
 """Diktieren per Kürzel: aufnehmen, von Gemini transkribieren lassen, einfügen.
 
 Leertaste = Pause/weiter, Enter = deutscher Text, E = englische Übersetzung,
-K = Frage an Claude Code, Esc = abbrechen.
+K = Frage an Claude Code, A/G = Claude/Gemini schreibt, Antwort wird eingefügt,
+Esc = abbrechen.
 Prompts und Modell: ~/.config/diktat/   API-Key: Schlüsselbund, Dienst "gemini-api"
 Kein Hintergrunddienst; das Programm endet nach jedem Diktat.
 """
@@ -29,7 +30,13 @@ API = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateConten
 RATE = 16000
 BYTES_PER_SEC = RATE * 2
 TERMINALS = ("gnome-terminal", "xterm", "kitty", "alacritty", "tilix", "terminator")
-TASTEN = "Leertaste: Pause    Enter: Deutsch    E: Englisch    K: Claude fragen    Esc: Abbrechen"
+TASTEN = """Leertaste	Pause / weiter
+Enter	Deutsch einfügen
+E	Englisch einfügen
+K	Claude im Terminal fragen
+A	Antwort von Claude einfügen
+G	Antwort von Gemini einfügen
+Esc	Abbrechen"""
 
 
 class DiktatFehler(Exception):
@@ -71,43 +78,68 @@ def compress(pcm):
     return r.stdout
 
 
-def transcribe(pcm, prompt_name):
-    """Schickt die Aufnahme mit dem Prompt an Gemini und gibt den Text zurück."""
+def config(name):
+    """Wert aus config.json oder Inhalt einer Prompt-Datei aus ~/.config/diktat."""
     try:
+        if name.endswith(".txt"):
+            with open(os.path.join(CONF, name), encoding="utf-8") as f:
+                return f.read()
         with open(os.path.join(CONF, "config.json"), encoding="utf-8") as f:
-            model = json.load(f)["modell"]
-        with open(os.path.join(CONF, prompt_name + ".txt"), encoding="utf-8") as f:
-            prompt = f.read()
+            return json.load(f)[name]
     except (OSError, ValueError, KeyError) as e:
         raise DiktatFehler(f"Konfiguration in ~/.config/diktat fehlerhaft: {e}")
-    audio = base64.b64encode(compress(pcm)).decode()
+
+
+def gemini(model, prompt, part, timeout=60):
+    """Ein Aufruf an Gemini; bei Überlastung (503) wird einmal nachgefasst."""
     body = {
         "systemInstruction": {"parts": [{"text": prompt}]},
-        "contents": [{"role": "user", "parts": [
-            {"inlineData": {"mimeType": "audio/ogg", "data": audio}}]}],
+        "contents": [{"role": "user", "parts": [part]}],
     }
     req = urllib.request.Request(
         API.format(model), data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key()},
     )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.load(resp)
-    except urllib.error.HTTPError as e:
+    for attempt in (1, 2):
         try:
-            detail = json.load(e)["error"]["message"]
-        except Exception:
-            detail = e.reason
-        if e.code == 429:
-            raise DiktatFehler("Kostenloses Limit erreicht. Später nochmal versuchen.")
-        raise DiktatFehler(f"Gemini meldet Fehler {e.code}: {str(detail)[:200]}")
-    except (OSError, ValueError) as e:
-        raise DiktatFehler(f"Gemini nicht erreichbar: {getattr(e, 'reason', e)}")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.load(resp)
+            break
+        except urllib.error.HTTPError as e:
+            try:
+                detail = json.load(e)["error"]["message"]
+            except Exception:
+                detail = e.reason
+            if e.code == 503 and attempt == 1:
+                time.sleep(3)
+                continue
+            if e.code == 503:
+                raise DiktatFehler(f"Gemini ({model}) ist gerade überlastet. Gleich nochmal versuchen.")
+            if e.code == 429:
+                raise DiktatFehler(f"Kostenloses Limit für {model} erreicht. Später nochmal versuchen.")
+            raise DiktatFehler(f"Gemini meldet Fehler {e.code}: {str(detail)[:200]}")
+        except (OSError, ValueError) as e:
+            raise DiktatFehler(f"Gemini nicht erreichbar: {getattr(e, 'reason', e)}")
     parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-    text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+    return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+
+
+def transcribe(pcm, prompt_name):
+    """Schickt die Aufnahme mit dem Prompt an Gemini und gibt den Text zurück."""
+    audio = base64.b64encode(compress(pcm)).decode()
+    text = gemini(config("modell"), config(prompt_name + ".txt"),
+                  {"inlineData": {"mimeType": "audio/ogg", "data": audio}})
     if not text or text == "KEIN_TEXT":
         raise DiktatFehler("Keine Sprache erkannt.")
     return text
+
+
+def gemini_answer(text):
+    """Diktat an das bessere Gemini-Modell schicken und die Antwort zurückgeben."""
+    answer = gemini(config("antwort_modell"), config("antwort.txt"), {"text": text}, timeout=180)
+    if not answer:
+        raise DiktatFehler("Gemini hat keine Antwort geliefert.")
+    return answer
 
 
 def to_clipboard(text):
@@ -128,6 +160,25 @@ def paste(text, window):
             xdotool("key", "--clearmodifiers", keys)
             return
     notify("Text liegt im Clipboard.")
+
+
+def claude_answer(text):
+    """Diktat an Claude schicken (nur Text, nichts gespeichert) und die Antwort zurückgeben."""
+    prompt = config("antwort.txt")
+    try:
+        r = subprocess.run(
+            [os.path.join(HOME, ".local/bin/claude"), "-p", "--no-session-persistence",
+             "--tools", "", "--strict-mcp-config", "--system-prompt", prompt, "--", text],
+            capture_output=True, text=True, timeout=180, cwd="/tmp",
+            env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
+        )
+    except subprocess.TimeoutExpired:
+        raise DiktatFehler("Claude hat nicht innerhalb von 3 Minuten geantwortet.")
+    answer = r.stdout.strip()
+    if r.returncode != 0 or not answer:
+        detail = (r.stderr or r.stdout).strip()[:200]
+        raise DiktatFehler(f"Claude meldet Fehler: {detail or 'keine Antwort'}")
+    return answer
 
 
 def ask_claude(text):
@@ -198,7 +249,13 @@ class Window(Gtk.Window):
         self.message.set_no_show_all(True)
         box.add(self.status)
         box.add(self.message)
-        box.add(Gtk.Label(label=TASTEN))
+        grid = Gtk.Grid(column_spacing=16, row_spacing=2, halign=Gtk.Align.CENTER)
+        for row, line in enumerate(TASTEN.splitlines()):
+            for col, cell in enumerate(line.split("\t")):
+                label = Gtk.Label(xalign=0)
+                label.set_markup(f"<b>{cell}</b>" if col == 0 else cell)
+                grid.attach(label, col, row, 1, 1)
+        box.add(grid)
         self.add(box)
         self.connect("key-press-event", self.on_key)
         self.connect("destroy", self.on_destroy)
@@ -219,7 +276,7 @@ class Window(Gtk.Window):
             return False
         s = int(self.rec.seconds)
         if self.busy:
-            state = "⏳ Wird transkribiert …"
+            state = self.busy
         elif self.rec.running:
             state = f"<span foreground='#e01b24'>●</span> Aufnahme  {s // 60}:{s % 60:02d}"
         elif self.rec.proc:
@@ -251,21 +308,29 @@ class Window(Gtk.Window):
             self.send("englisch", paste)
         elif key in ("k", "K"):
             self.send("deutsch", ask_claude)
+        elif key in ("a", "A"):
+            self.send("deutsch", paste, answer=claude_answer)
+        elif key in ("g", "G"):
+            self.send("deutsch", paste, answer=gemini_answer)
         self.update()
         return True
 
-    def send(self, prompt_name, action):
+    def send(self, prompt_name, action, answer=None):
         self.rec.stop()
         if self.rec.seconds < 0.5:
             self.error = "Aufnahme zu kurz. Leertaste drücken und weitersprechen."
             return
         self.error = ""
-        self.busy = True
+        self.busy = "⏳ Wird transkribiert …"
         pcm = bytes(self.rec.pcm)
 
         def work():
             try:
                 text, err = transcribe(pcm, prompt_name), ""
+                if answer:
+                    who = "Claude" if answer is claude_answer else "Gemini"
+                    GLib.idle_add(self.set_busy, f"⏳ {who} schreibt …")
+                    text = answer(text)
             except DiktatFehler as e:
                 text, err = "", str(e)
             except Exception as e:
@@ -274,12 +339,18 @@ class Window(Gtk.Window):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def set_busy(self, state):
+        if not self.closed:
+            self.busy = state
+            self.update()
+        return False
+
     def done(self, text, err, action):
         if self.closed:
             return False
         self.busy = False
         if err:
-            self.error = err + "\nDie Aufnahme ist noch da: Enter, E oder K versucht es nochmal."
+            self.error = err + "\nDie Aufnahme ist noch da: Enter, E, K, A oder G versucht es nochmal."
             self.update()
         else:
             self.result = (action, (text, self.target) if action is paste else (text,))
