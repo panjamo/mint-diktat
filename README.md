@@ -1,32 +1,49 @@
 # diktat
 
-Diktieren per Tastenkürzel: aufnehmen, von Gemini transkribieren lassen, an der Schreibmarke einfügen. Kein Hintergrunddienst.
+Diktieren per Tastenkürzel in jedes Programm: aufnehmen, von Google Gemini in sauberen Text umwandeln lassen, an der
+Schreibmarke einfügen. Auf Wunsch gleich auf Englisch oder als Frage an eine KI. Kein Hintergrunddienst.
 
-`Super+V` startet die Aufnahme. Im Fenster: Leertaste Pause, Enter Deutsch, E Englisch, T Frage an Claude Code im Terminal,
-C/G Antwort von Claude/Gemini einfügen, Esc abbrechen.
+## Bedienung
 
-Braucht X11, `keyring-secret` aus dem Repo `linux-werkzeuge` (`./install.sh system`) und einen Gemini-Schlüssel im
-Schlüsselbund (Dienst `gemini-api`). Für T und C außerdem Claude Code.
+`Super+V` startet die Aufnahme und öffnet ein kleines Fenster:
+
+| Taste | Wirkung |
+|---|---|
+| Leertaste | Pause / weiter |
+| Enter | deutschen Text einfügen |
+| E | englische Übersetzung einfügen |
+| T | als Frage an Claude Code in einem Terminal schicken |
+| C / G | Claude / Gemini antwortet, die Antwort wird eingefügt |
+| Esc | abbrechen |
 
 ## Einrichten
 
-```
+Für Linux Mint / Ubuntu mit X11. Als normaler Benutzer, ohne sudo:
+
+```bash
 ./install.sh --pruefen   # zeigt nur, was fehlt
-./install.sh             # richtet ein, fragt vor sudo und vor dem Einschalten von Timern
+./install.sh             # richtet ein
 ```
 
-Beliebig oft ausführbar. Vorhandene andere Dateien werden als `.vorher` beiseitegelegt. Passwörter und Schlüssel
-sind nie im Repo; was von Hand nötig ist, steht am Ende der Ausgabe. `einrichten.sh` enthält die gemeinsamen
-Funktionen und ist in allen Repos gleich.
+Das Skript fragt, bevor es Pakete installiert, und lässt sich beliebig oft ausführen. Vorhandene andere Dateien
+legt es als `.vorher` beiseite. Was von Hand zu tun bleibt, steht am Ende der Ausgabe.
 
-## Aufbau
+Außerdem nötig:
 
-- `bin/` → `~/.local/bin/`
-- `config/` → `~/.config/diktat/`: Prompts, Modellnamen (`config.json`), Symbole
+- `keyring-secret` aus dem Repo `linux-werkzeuge` (dort `./install.sh system`)
+- ein [Gemini-Schlüssel](https://aistudio.google.com/apikey), abgelegt mit `keyring-secret store gemini-api 'Gemini API'`
+- für T und C: Claude Code
 
-Änderungen immer hier machen, nicht die Verknüpfungen ersetzen (z. B. mit `sed -i`). Sie wirken sofort.
-`.desktop`-Dateien sind Vorlagen (`@HOME@`): nach Änderungen `./install.sh` ausführen.
+## Anpassen
 
-## Geschichte
+In `config/` (verknüpft nach `~/.config/diktat/`) stehen die Prompts `deutsch.txt`, `englisch.txt`, `antwort.txt` und in
+`config.json` die Gemini-Modelle. Ist ein Modell überlastet, dort ein anderes eintragen.
 
-Entstanden mit Claude Code. Die Commits vor dem 25.12.2026 sind nachträglich aus alten Sessions wiederhergestellt; Zwischenstände innerhalb weniger Minuten sind zusammengefasst. Ersetzt Vocalinux, dessen lokale Erkennung für den Rechner zu langsam war.
+Die Aufnahme geht zur Umwandlung an Google.
+
+Installiert werden Verknüpfungen in dieses Repo: Den Ordner also behalten und Änderungen hier machen, sie wirken sofort.
+
+---
+
+Entstanden mit [Claude Code](https://claude.com/claude-code). `einrichten.sh` enthält die Funktionen von `install.sh` und ist in allen
+meinen Repos gleich.
