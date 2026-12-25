@@ -2,8 +2,8 @@
 """Diktieren per Kürzel: aufnehmen, von Gemini transkribieren lassen, einfügen.
 
 Leertaste = Pause/weiter, Enter = deutscher Text, E = englische Übersetzung,
-T = Frage an Claude Code im Terminal, C/G = Claude/Gemini schreibt, Antwort wird eingefügt,
-Esc = abbrechen.
+T = Frage an Claude Code im Terminal, c/g = Claude/Gemini schreibt, Antwort wird eingefügt,
+C/G (groß) = Antwort nur in einem Fenster anzeigen und ins Clipboard legen, Esc = abbrechen.
 Prompts und Modell: ~/.config/diktat/   API-Key: Schlüsselbund, Dienst "gemini-api"
 Kein Hintergrunddienst; das Programm endet nach jedem Diktat.
 """
@@ -37,8 +37,10 @@ TASTEN = (
     ("deutsch.svg", "Enter", "Deutsch einfügen"),
     ("englisch.svg", "E", "Englisch einfügen"),
     ("utilities-terminal", "T", "Claude im Terminal fragen"),
-    ("claude.svg", "C", "Antwort von Claude einfügen"),
-    ("gemini.svg", "G", "Antwort von Gemini einfügen"),
+    ("claude.svg", "c", "Antwort von Claude einfügen"),
+    ("claude.svg", "C  (Umschalt)", "Antwort von Claude anzeigen"),
+    ("gemini.svg", "g", "Antwort von Gemini einfügen"),
+    ("gemini.svg", "G  (Umschalt)", "Antwort von Gemini anzeigen"),
     ("process-stop", "Esc", "Abbrechen"),
 )
 ICON_SIZE = 20
@@ -195,6 +197,46 @@ def ask_claude(text):
     )
 
 
+def focus(window):
+    """Cinnamon gibt neuen Fenstern aus Kürzeln nicht immer den Fokus."""
+    subprocess.Popen(["xdotool", "windowactivate", str(window.get_window().get_xid())],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return False
+
+
+def show_answer(text):
+    """Antwort ins Clipboard legen und in einem eigenen Fenster anzeigen, nichts einfügen."""
+    to_clipboard(text)
+    win = Gtk.Window(title="Diktat: Antwort (liegt im Clipboard)")
+    win.set_default_size(640, 400)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    win.set_keep_above(True)
+    view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                        left_margin=12, right_margin=12, top_margin=12, bottom_margin=12)
+    view.get_buffer().set_text(text)
+    scroll = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+    scroll.add(view)
+    button = Gtk.Button(label="Schließen (Esc)", halign=Gtk.Align.END)
+    button.connect("clicked", lambda *_: win.destroy())
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=12)
+    box.pack_start(scroll, True, True, 0)
+    box.pack_start(button, False, False, 0)
+    win.add(box)
+
+    def on_key(_w, event):
+        if event.keyval == Gdk.KEY_Escape:
+            win.destroy()
+            return True
+        return False
+
+    win.connect("key-press-event", on_key)
+    win.connect("map-event", lambda *_: focus(win))
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    view.grab_focus()
+    Gtk.main()
+
+
 class Recorder:
     """Nimmt mit parecord auf; nach einer Pause wird einfach angehängt."""
 
@@ -284,10 +326,7 @@ class Window(Gtk.Window):
             return Gtk.Image()
 
     def on_map(self, *_):
-        # Cinnamon gibt neuen Fenstern aus Kürzeln nicht immer den Fokus
-        subprocess.Popen(["xdotool", "windowactivate", str(self.get_window().get_xid())],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return False
+        return focus(self)
 
     def update(self):
         if self.closed:
@@ -327,9 +366,9 @@ class Window(Gtk.Window):
         elif key in ("t", "T"):
             self.send("deutsch", ask_claude)
         elif key in ("c", "C"):
-            self.send("deutsch", paste, answer=claude_answer)
+            self.send("deutsch", paste if key == "c" else show_answer, answer=claude_answer)
         elif key in ("g", "G"):
-            self.send("deutsch", paste, answer=gemini_answer)
+            self.send("deutsch", paste if key == "g" else show_answer, answer=gemini_answer)
         self.update()
         return True
 
@@ -392,6 +431,7 @@ def main():
     Gtk.main()
     if win.result:
         Gdk.Display.get_default().sync()  # Fenster ist wirklich zu
+        lock.close()  # neues Diktat geht auch, solange die Antwort noch angezeigt wird
         func, args = win.result
         func(*args)
 

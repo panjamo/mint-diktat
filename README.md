@@ -13,7 +13,8 @@ Schreibmarke einfügen. Auf Wunsch gleich auf Englisch oder als Frage an eine KI
 | Enter | deutschen Text einfügen |
 | E | englische Übersetzung einfügen |
 | T | als Frage an Claude Code in einem Terminal schicken |
-| C / G | Claude / Gemini antwortet, die Antwort wird eingefügt |
+| c / g (klein) | Claude / Gemini antwortet, die Antwort wird eingefügt |
+| C / G (groß, mit Umschalt) | Claude / Gemini antwortet, die Antwort erscheint in einem Fenster und liegt im Clipboard |
 | Esc | abbrechen |
 
 ## Einrichten
