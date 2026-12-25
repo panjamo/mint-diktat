@@ -5,7 +5,7 @@ Schreibmarke einfügen. Auf Wunsch gleich auf Englisch oder als Frage an eine KI
 
 ## Bedienung
 
-`Super+V` startet die Aufnahme und öffnet ein kleines Fenster:
+`Super+Leertaste` startet die Aufnahme und öffnet ein kleines Fenster:
 
 | Taste | Wirkung |
 |---|---|
@@ -29,6 +29,8 @@ cd mint-diktat
 
 Das Skript fragt, bevor es Pakete installiert, und lässt sich beliebig oft ausführen. Vorhandene andere Dateien
 legt es als `.vorher` beiseite. Was von Hand zu tun bleibt, steht am Ende der Ausgabe.
+
+`Super+Leertaste` wechselt in Cinnamon ab Werk das Tastaturlayout. Das Skript fragt, ob es die Kombination dafür freigeben darf.
 
 Außerdem nötig:
 
