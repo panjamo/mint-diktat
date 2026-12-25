@@ -1,4 +1,4 @@
-# diktat
+# mint-diktat
 
 Diktieren per Tastenkürzel in jedes Programm: aufnehmen, von Google Gemini in sauberen Text umwandeln lassen, an der
 Schreibmarke einfügen. Auf Wunsch gleich auf Englisch oder als Frage an eine KI. Kein Hintergrunddienst.
@@ -21,6 +21,8 @@ Schreibmarke einfügen. Auf Wunsch gleich auf Englisch oder als Frage an eine KI
 Für Linux Mint / Ubuntu mit X11. Als normaler Benutzer, ohne sudo:
 
 ```bash
+git clone https://github.com/panjamo/mint-diktat.git
+cd mint-diktat
 ./install.sh --pruefen   # zeigt nur, was fehlt
 ./install.sh             # richtet ein
 ```
@@ -30,7 +32,7 @@ legt es als `.vorher` beiseite. Was von Hand zu tun bleibt, steht am Ende der Au
 
 Außerdem nötig:
 
-- `keyring-secret` aus dem Repo `linux-werkzeuge` (dort `./install.sh system`)
+- `keyring-secret` aus dem Repo [mint-werkzeuge](https://github.com/panjamo/mint-werkzeuge) (dort `./install.sh system`)
 - ein [Gemini-Schlüssel](https://aistudio.google.com/apikey), abgelegt mit `keyring-secret store gemini-api 'Gemini API'`
 - für T und C: Claude Code
 

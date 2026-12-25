@@ -6,7 +6,7 @@ REPO="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 optionen "$@"
 
 pakete python3-gi gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 xdotool xclip x11-utils ffmpeg pulseaudio-utils
-programm keyring-secret "aus dem Repo linux-werkzeuge: ./install.sh system"
+programm keyring-secret "aus dem Repo mint-werkzeuge: ./install.sh system"
 programm claude "https://claude.com/claude-code, nur für die Tasten T und C"
 ordner "$REPO"
 for f in "$REPO"/config/*.* "$REPO"/config/icons/*; do verknuepfe "$f" "$HOME/.config/diktat/${f#"$REPO"/config/}"; done
